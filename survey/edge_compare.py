@@ -1,125 +1,102 @@
-"""Crisp 3-panel 1-px outer + internal edge alignment helper (CLI + library).
+"""Three-panel edge check between a photo (or splat render) and a matched model render.
 
-Compares a reference image (e.g. Gaussian splat render or capture photo) against a
-matched-camera 3D render without muddy 50/50 alpha blending:
-  - Left   : Reference + thinned 1-px Magenta edges
-  - Middle : 3D Render + thinned 1-px Cyan edges
-  - Right  : Overlaid Magenta vs. Cyan edges (Yellow = exact match within 1 px)
+    python survey/edge_compare.py ref.jpg render.jpg out.jpg --title "Front"
 
-Usage:
-    python survey/edge_compare.py ref.jpg render.jpg out_compare.jpg --title "Front View"
-Vendored from hinderling/splat-to-model (template/edge_compare.py).
+extract_thinned_edges and make_3panel_edge_compare are what edge_compare_masked calls.
 """
 import argparse
-import numpy as np
-from scipy import ndimage
-from PIL import Image, ImageDraw
 
-MAGENTA = np.array([255, 45, 165], dtype=np.uint8)
-CYAN = np.array([0, 235, 255], dtype=np.uint8)
-YELLOW = np.array([255, 245, 90], dtype=np.uint8)
+import numpy as np
+from PIL import Image, ImageDraw
+from scipy import ndimage
+
+_REF_EDGE = np.array([255, 140, 0], dtype=np.float64)
+_MODEL_EDGE = np.array([40, 120, 255], dtype=np.float64)
 
 
 def extract_thinned_edges(rgb, thresh=32.0):
-    """Extract 1-px non-maximum-suppressed silhouette and internal feature edges."""
-    gray = 0.299 * rgb[..., 0] + 0.587 * rgb[..., 1] + 0.114 * rgb[..., 2]
-    gray = ndimage.gaussian_filter(gray, sigma=1.0)
-    gx = ndimage.sobel(gray, axis=1)
-    gy = ndimage.sobel(gray, axis=0)
-    mag = np.hypot(gx, gy)
-    ang = (np.degrees(np.arctan2(gy, gx)) + 180.0) % 180.0
-    m_pad = np.pad(mag, 1, mode="edge")
-    c = m_pad[1:-1, 1:-1]
-    nms = (
-        (((ang < 22.5) | (ang >= 157.5)) & (c >= m_pad[1:-1, :-2]) & (c >= m_pad[1:-1, 2:]))
-        | (((ang >= 67.5) & (ang < 112.5)) & (c >= m_pad[:-2, 1:-1]) & (c >= m_pad[2:, 1:-1]))
-        | (((ang >= 22.5) & (ang < 67.5)) & (c >= m_pad[:-2, :-2]) & (c >= m_pad[2:, 2:]))
-        | (((ang >= 112.5) & (ang < 157.5)) & (c >= m_pad[:-2, 2:]) & (c >= m_pad[2:, :-2]))
-    )
-    edges = nms & (mag > thresh)
-    nbrs = ndimage.convolve(edges.astype(np.uint8), np.ones((3, 3), dtype=np.uint8), mode="constant")
-    return edges & (nbrs >= 3)
+    """Boolean HxW map. A pixel is an edge when its central difference is a ridge above thresh."""
+    arr = np.asarray(rgb, dtype=np.float64)
+    gray = arr[..., :3].mean(axis=2) if arr.ndim == 3 else arr
+    dx = np.zeros_like(gray)
+    dy = np.zeros_like(gray)
+    dx[:, 1:-1] = gray[:, 2:] - gray[:, :-2]
+    dy[1:-1, :] = gray[2:, :] - gray[:-2, :]
+    strength = np.hypot(dx, dy)
+    along_x = np.abs(dx) >= np.abs(dy)
+    ridge = np.zeros(gray.shape, dtype=bool)
+    mid = strength[:, 1:-1]
+    ridge[:, 1:-1] = along_x[:, 1:-1] & (mid >= strength[:, :-2]) & (mid >= strength[:, 2:])
+    mid_y = strength[1:-1, :]
+    ridge[1:-1, :] |= (~along_x[1:-1, :]) & (mid_y >= strength[:-2, :]) & (mid_y >= strength[2:, :])
+    return ridge & (strength > float(thresh))
 
 
 def make_3panel_edge_compare(ref_im, model_im, title="View", edge_thresh=32.0):
-    """Build a 3-panel edge-comparison PIL Image and return (image, match_pct, median_px_err)."""
-    ref_rgb = np.asarray(ref_im.convert("RGB"))
-    md_rgb = np.asarray(model_im.convert("RGB"))
-    if ref_rgb.shape != md_rgb.shape:
-        md_rgb = np.asarray(
-            model_im.convert("RGB").resize((ref_rgb.shape[1], ref_rgb.shape[0]), Image.Resampling.LANCZOS)
-        )
-    H, W = ref_rgb.shape[:2]
+    """Return (PIL image, match percent, median model-edge distance in pixels).
 
-    sp_e = extract_thinned_edges(ref_rgb, thresh=edge_thresh)
-    md_e = extract_thinned_edges(md_rgb, thresh=edge_thresh)
-
-    sp_dil = ndimage.binary_dilation(sp_e, iterations=1)
-    md_dil = ndimage.binary_dilation(md_e, iterations=1)
-    match = (sp_e & md_dil) | (md_e & sp_dil)
-
-    if sp_e.any() and md_e.any():
-        d_md = ndimage.distance_transform_edt(~sp_e)[md_e]
-        d_sp = ndimage.distance_transform_edt(~md_e)[sp_e]
-        med_px = float(np.median(np.concatenate([d_md, d_sp])))
-        match_pct = 100.0 * float((md_e & sp_dil).sum()) / float(md_e.sum() + 1e-6)
+    The canvas is taller than the photos so a caption fits under the row.
+    """
+    ref = ref_im.convert("RGB")
+    model = model_im.convert("RGB")
+    if model.size != ref.size:
+        model = model.resize(ref.size, Image.Resampling.LANCZOS)
+    ref_rgb = np.asarray(ref, dtype=np.float64)
+    model_rgb = np.asarray(model, dtype=np.float64)
+    ref_e = extract_thinned_edges(ref_rgb, edge_thresh)
+    model_e = extract_thinned_edges(model_rgb, edge_thresh)
+    if model_e.any() and ref_e.any():
+        near_ref = ndimage.binary_dilation(ref_e, iterations=1)
+        distance = ndimage.distance_transform_edt(~ref_e)
+        match_pct = 100.0 * float(np.count_nonzero(model_e & near_ref)) / float(np.count_nonzero(model_e))
+        median_px = float(np.median(distance[model_e]))
     else:
-        med_px, match_pct = 0.0, 0.0
+        match_pct, median_px = 0.0, 0.0
 
-    p1 = ref_rgb.copy()
-    p1[sp_e] = (p1[sp_e].astype(np.float32) * 0.25 + MAGENTA * 0.75).astype(np.uint8)
+    def marked(base, edges, colour):
+        painted = base.copy()
+        painted[edges] = colour
+        return painted
 
-    p2 = md_rgb.copy()
-    p2[md_e] = (p2[md_e].astype(np.float32) * 0.25 + CYAN * 0.75).astype(np.uint8)
-
-    p3 = np.clip(md_rgb.astype(np.float32) * 0.70, 0, 255).astype(np.uint8)
-    p3[sp_e] = (p3[sp_e].astype(np.float32) * 0.15 + MAGENTA * 0.85).astype(np.uint8)
-    p3[md_e] = (p3[md_e].astype(np.float32) * 0.15 + CYAN * 0.85).astype(np.uint8)
-    p3[match] = YELLOW
-
-    out = Image.new("RGB", (W * 3 + 8, H + 26), (12, 13, 16))
-    for i, (arr, lbl) in enumerate([
-        (p1, f"REFERENCE + EDGES (Magenta) - {title}"),
-        (p2, f"3D MODEL + EDGES (Cyan) - {title}"),
-        (p3, f"EDGE OVERLAY: med={med_px:.1f}px | match={match_pct:.0f}% (Yellow=Match)"),
-    ]):
-        im = Image.fromarray(arr)
-        d = ImageDraw.Draw(im)
-        d.rectangle([4, 4, W - 4, 26], fill=(0, 0, 0))
-        d.text((10, 9), lbl, fill=(255, 255, 255))
-        out.paste(im, (i * (W + 4), 0))
-
-    df = ImageDraw.Draw(out)
-    y0 = H + 5
-    x_cur = 12
-    for col, txt in [
-        ((255, 45, 165), "Reference Edges"),
-        ((0, 235, 255), "3D Model Edges"),
-        ((255, 245, 90), "Exact Match (<=1px)"),
-    ]:
-        df.rectangle([x_cur, y0 + 2, x_cur + 12, y0 + 14], fill=col)
-        df.text((x_cur + 17, y0 + 2), txt, fill=(225, 225, 225))
-        x_cur += 17 + len(txt) * 6 + 22
-    return out, match_pct, med_px
+    overlay = model_rgb * 0.55
+    overlay[ref_e] = _REF_EDGE
+    overlay[model_e] = _MODEL_EDGE
+    overlay[ref_e & model_e] = (255.0, 255.0, 255.0)
+    panels = (
+        marked(ref_rgb, ref_e, _REF_EDGE),
+        marked(model_rgb, model_e, _MODEL_EDGE),
+        overlay,
+    )
+    height, width = ref_rgb.shape[:2]
+    gap = 6
+    canvas = Image.new("RGB", (width * 3 + gap * 2, height + 32), (16, 16, 18))
+    for index, panel in enumerate(panels):
+        chip = Image.fromarray(np.clip(panel, 0, 255).astype(np.uint8))
+        canvas.paste(chip, (index * (width + gap), 0))
+    ImageDraw.Draw(canvas).text(
+        (8, height + 8),
+        f"{title}   match {match_pct:.0f}%   median {median_px:.1f}px",
+        fill=(230, 230, 230),
+    )
+    return canvas, match_pct, median_px
 
 
 def main():
-    p = argparse.ArgumentParser(description="Generate a 3-panel 1-px edge alignment comparison.")
-    p.add_argument("reference", help="Path to reference image (splat render or photo)")
-    p.add_argument("render", help="Path to 3D model render")
-    p.add_argument("output", help="Path to output comparison image")
-    p.add_argument("--title", default="Matched View")
-    p.add_argument("--thresh", type=float, default=32.0)
-    args = p.parse_args()
-
-    out, match_pct, med_px = make_3panel_edge_compare(
+    parser = argparse.ArgumentParser(description="Write a three-panel edge comparison image.")
+    parser.add_argument("reference")
+    parser.add_argument("render")
+    parser.add_argument("output")
+    parser.add_argument("--title", default="Matched view")
+    parser.add_argument("--thresh", type=float, default=32.0)
+    args = parser.parse_args()
+    image, match_pct, median_px = make_3panel_edge_compare(
         Image.open(args.reference),
         Image.open(args.render),
         title=args.title,
         edge_thresh=args.thresh,
     )
-    out.save(args.output, quality=94)
-    print(f"Saved {args.output} | match={match_pct:.1f}% | median_edge_err={med_px:.2f} px")
+    image.save(args.output, quality=90)
+    print(f"Saved {args.output} | match={match_pct:.1f}% | median={median_px:.2f}px")
 
 
 if __name__ == "__main__":

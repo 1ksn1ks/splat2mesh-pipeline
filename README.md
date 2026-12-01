@@ -17,7 +17,7 @@ drone 360  →  COLMAP poses  →  Gaussian splat  →  AI-rebuilt mesh  →  PB
 
 ## Credits
 
-The rebuild loop (splat as the reference, zones, 1 px edge checks, Blender assembly) follows [hinderling/splat-to-model](https://github.com/hinderling/splat-to-model). `sync/scene_helpers.py`, `sync/assemble_scene.py`, and `survey/edge_compare.py` are taken from that template.
+Inspired by [hinderling/splat-to-model](https://github.com/hinderling/splat-to-model).
 
 The live Blender session is driven through [MCP for Blender](https://github.com/ahujasid/mcp-for-blender) (`ahujasid/mcp-for-blender`): the agent looks at the splat and the mesh in the running app, and `sync/sync_zone_to_blender.py` pushes a zone preview over the add-on socket at `127.0.0.1:9876`.
 
