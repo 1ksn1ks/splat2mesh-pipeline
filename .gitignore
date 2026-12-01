@@ -1,0 +1,42 @@
+# Scan folders stay outside this repo.
+scans/
+scenes/
+
+# Photos and other images
+*.jpg
+*.jpeg
+*.png
+*.tif
+*.tiff
+*.webp
+*.exr
+*.bmp
+
+# Blender, splats, and exported meshes
+*.blend
+*.blend1
+*.blend2
+*.ply
+*.glb
+*.gltf
+*.fbx
+*.obj
+*.stl
+
+# Bake intermediates
+*.npy
+*.npz
+
+# Virtual environments and Python caches
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+
+# OS junk
+Thumbs.db
+Desktop.ini
+.DS_Store
